@@ -20,7 +20,6 @@ struct RollCanvas: View, Animatable {
     var targetBeat: Double? = nil
     var matchedPitches: Set<Int> = []
     var showsBarNumbers = true
-    var highlightsScale = false
     @Environment(\.colorSchemeContrast) var contrast
     @ScaledMetric(relativeTo: .body) var labelSize: CGFloat = 19
 
@@ -38,7 +37,7 @@ struct RollCanvas: View, Animatable {
             let beatHeight = size.height / visibleBeats
             let unit = size.width / CGFloat(keys.whites.count)
             context.fill(Path(bounds), with: .color(Studio.canvasInk))
-            drawLanes(in: context, size: size, unit: unit, beatHeight: beatHeight)
+            drawLanes(in: context, size: size, unit: unit)
             drawRhythm(in: context, size: size, beatHeight: beatHeight)
             let strikeLine = CGRect(x: 0, y: size.height - 1.5, width: size.width, height: 1.5)
             context.fill(Path(strikeLine), with: .color(.white.opacity(contrast == .increased ? 0.74 : 0.50)))
@@ -77,7 +76,7 @@ struct RollCanvas: View, Animatable {
         .accessibilityHidden(true)
     }
 
-    private func drawLanes(in context: GraphicsContext, size: CGSize, unit: CGFloat, beatHeight: CGFloat) {
+    private func drawLanes(in context: GraphicsContext, size: CGSize, unit: CGFloat) {
         var alternatingOctaves = Path()
         var laneLines = Path()
         var octaveLines = Path()
@@ -98,58 +97,8 @@ struct RollCanvas: View, Animatable {
         }
         let increased = contrast == .increased
         context.fill(alternatingOctaves, with: .color(.white.opacity(0.035)))
-        if highlightsScale {
-            drawScale(in: context, size: size, beatHeight: beatHeight)
-        }
         context.stroke(laneLines, with: .color(.white.opacity(increased ? 0.18 : 0.095)), lineWidth: 0.6)
         context.stroke(octaveLines, with: .color(.white.opacity(increased ? 0.35 : 0.23)), lineWidth: 1)
-    }
-
-    private func drawScale(in context: GraphicsContext, size: CGSize, beatHeight: CGFloat) {
-        guard let signatures = score.keySignatures, !signatures.isEmpty else { return }
-        let endBeat = position + visibleBeats
-        let activeIndex = score.keySignatureIndex(atBeat: position)
-        var signature = activeIndex.map { signatures[$0] }
-        let nextIndex = (activeIndex ?? -1) + 1
-        guard signature != nil || (nextIndex < signatures.count && signatures[nextIndex].beat < endBeat) else { return }
-
-        // Split at the midpoint between adjacent key centers. This preserves every black-key pitch and
-        // follows the same geometry as the note glyphs, even when a hinge divides the keyboard.
-        var edges: [CGFloat] = [0]
-        edges.reserveCapacity(keys.high - keys.low + 2)
-        var previous = keys.rect(for: keys.low, size: size).midX
-        for pitch in (keys.low + 1)..<(keys.high + 1) {
-            let center = keys.rect(for: pitch, size: size).midX
-            edges.append((previous + center) / 2)
-            previous = center
-        }
-        edges.append(size.width)
-
-        var known = Path()
-        var offScale = Path()
-        var start = position
-        func addSection(until end: Double) {
-            guard let signature, end > start else { return }
-            let y = size.height - (end - position) * beatHeight
-            let height = (end - start) * beatHeight
-            known.addRect(CGRect(x: 0, y: y, width: size.width, height: height))
-            for pitch in keys.low...keys.high where !signature.contains(pitch: pitch) {
-                let i = pitch - keys.low
-                offScale.addRect(CGRect(x: edges[i], y: y, width: edges[i + 1] - edges[i], height: height))
-            }
-        }
-        for change in signatures[nextIndex...] {
-            if change.beat >= endBeat { break }
-            addSection(until: change.beat)
-            start = change.beat
-            signature = change
-        }
-        addSection(until: endBeat)
-
-        // Keep the scale beneath timing marks and notes. Neutral lightness preserves the two hand colors.
-        let increased = contrast == .increased
-        context.fill(known, with: .color(.white.opacity(increased ? 0.18 : 0.105)))
-        context.fill(offScale, with: .color(.black.opacity(increased ? 0.80 : 0.65)))
     }
 
     private func drawRhythm(in context: GraphicsContext, size: CGSize, beatHeight: CGFloat) {

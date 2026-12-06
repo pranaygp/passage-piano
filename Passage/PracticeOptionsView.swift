@@ -22,7 +22,6 @@ struct PracticeOptionsView: View {
     @ObservedObject var session: PracticeSession
     @ObservedObject var input: PianoInput
     @Binding var showHints: Bool
-    @Binding var highlightsScale: Bool
     @Binding var metronome: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -73,8 +72,6 @@ struct PracticeOptionsView: View {
                 }
                 Section("Piano roll") {
                     Toggle("Show note hints", isOn: $showHints)
-                    Toggle("Highlight scale", isOn: $highlightsScale)
-                        .accessibilityIdentifier("highlightScale")
                     if let key = session.score.keySignature(atBeat: session.beat) {
                         LabeledContent("Current key", value: key.name)
                     }

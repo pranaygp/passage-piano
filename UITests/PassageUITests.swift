@@ -2,9 +2,10 @@ import XCTest
 
 @MainActor
 final class PassageUITests: XCTestCase {
-    func launch(demo: Bool = false) -> XCUIApplication {
+    func launch(demo: Bool = false, arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchArguments = arguments
         app.launchEnvironment["PASSAGE_UI_TEST_LIBRARY"] = UUID().uuidString
         if demo { app.launchEnvironment["PASSAGE_UI_TEST_DEMO"] = "1" }
         app.launch()
@@ -427,33 +428,25 @@ final class PassageUITests: XCTestCase {
         XCTAssertTrue(feedback.label.hasSuffix("A♭4"))
     }
 
-    func testHighlightScaleChangesTheKeyboardAndPersists() {
-        let app = launch()
-        let chromaticKey = app.buttons["key-69"]
-        let toggle = app.switches["highlightScale"]
-        func setHighlighting(_ enabled: Bool) {
-            showSettings(app)
-            // Scroll the complete switch row into view above the sheet edge.
-            reveal(app.buttons["input"], in: app)
-            reveal(toggle, in: app)
-            if toggle.value as? String != (enabled ? "1" : "0") {
-                toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
-                    .withOffset(CGVector(dx: -20, dy: 0)).tap()
-            }
-            XCTAssertEqual(toggle.value as? String, enabled ? "1" : "0")
-            // Duo retracts its navigation buttons while scrolling deeper into the form.
-            let done = app.buttons["doneSettings"]
-            if !done.isHittable { app.swipeDown() }
-            if done.waitForExistence(timeout: 2) { done.tap() }
-            else { app.buttons["Sheet Grabber"].swipeDown() }
-        }
-        setHighlighting(false)
+    func testRetiredScalePreferenceLeavesTheRollAndAccidentalsUnchanged() {
+        let preference = "-Passage.highlightScale"
+        let app = launch(demo: true, arguments: [preference, "NO"])
+        let accidental = app.buttons["key-61"]
+        let roll = element("feedback", in: app)
+        let keyImage = accidental.screenshot().pngRepresentation
+        let rollImage = roll.screenshot().pngRepresentation
+
         app.terminate()
+        app.launchArguments = [preference, "YES"]
         app.launch()
-        XCTAssertTrue(chromaticKey.waitForExistence(timeout: 8))
-        XCTAssertFalse((chromaticKey.value as? String)?.localizedCaseInsensitiveContains("outside") == true)
-        setHighlighting(true)
-        XCTAssertTrue((chromaticKey.value as? String)?.localizedCaseInsensitiveContains("outside") == true)
+        XCTAssertTrue(accidental.waitForExistence(timeout: 8))
+        XCTAssertTrue(accidental.screenshot().pngRepresentation == keyImage)
+        XCTAssertTrue(roll.screenshot().pngRepresentation == rollImage)
+        XCTAssertFalse((accidental.value as? String ?? "").localizedCaseInsensitiveContains("scale"))
+        XCTAssertEqual(app.buttons["key-50"].value as? String, "Left hand")
+        XCTAssertEqual(app.buttons["key-62"].value as? String, "Right hand")
+        showSettings(app)
+        XCTAssertFalse(app.switches["highlightScale"].exists)
     }
 
     func testSelectedSongModeHandsSpeedRepeatAndRangeSurviveAFullRelaunch() {

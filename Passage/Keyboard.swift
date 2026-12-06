@@ -88,7 +88,6 @@ struct PianoKeyboard: View {
     let targets: [Int: Hand]
     let pressed: Set<Int>
     var matchedPitches: Set<Int> = []
-    var scale: ScoreKeySignature? = nil
     var keyID = "key"
     let onKey: (Int, Bool) -> Void
     @ScaledMetric(relativeTo: .caption2) private var labelSize: CGFloat = 12
@@ -161,7 +160,6 @@ struct PianoKeyboard: View {
         if let hand = targets[pitch] { values.append(hand == .left ? "Left hand" : "Right hand") }
         if matchedPitches.contains(pitch) { values.append("Matched") }
         if pressed.contains(pitch) { values.append("Pressed") }
-        if let scale { values.append(scale.contains(pitch: pitch) ? "In scale" : "Outside scale") }
         return values.joined(separator: ", ")
     }
 
@@ -197,11 +195,6 @@ struct PianoKeyboard: View {
                          startPoint: CGPoint(x: face.midX, y: face.minY), endPoint: CGPoint(x: face.midX, y: face.maxY)))
             if let color {
                 context.fill(facePath, with: .color(color.opacity(completed ? 0.13 : 0.48)))
-            }
-            if hand == nil, !completed, let scale, !scale.contains(pitch: pitch) {
-                // Soften the contrast of resting chromatic keys in either direction.
-                let tint = black ? Studio.ivory.opacity(0.24) : Studio.canvasInk.opacity(0.34)
-                context.fill(bodyPath, with: .color(tint))
             }
         }
 

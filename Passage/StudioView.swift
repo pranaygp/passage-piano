@@ -44,7 +44,6 @@ struct StudioView: View {
     @State private var initialized = false
     @State private var loadedSongID: UUID?
     @AppStorage("Passage.showNoteHints") private var showHints = true
-    @AppStorage("Passage.highlightScale") private var highlightsScale = true
     @AppStorage("Passage.metronome") private var metronome = true
 
     var body: some View {
@@ -149,7 +148,7 @@ struct StudioView: View {
                     ConnectionView(input: input)
                 case .settings:
                     PracticeOptionsView(session: session, input: input, showHints: $showHints,
-                                        highlightsScale: $highlightsScale, metronome: $metronome)
+                                        metronome: $metronome)
                 }
             }
             .presentationDragIndicator(.visible)
@@ -158,8 +157,6 @@ struct StudioView: View {
             Button("OK") { library.error = nil }
         } message: { Text(library.error ?? "") }
     }
-
-    private var currentScale: ScoreKeySignature? { session.score.keySignature(atBeat: session.beat) }
 
     private var hintTool: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) { hintsButton }
@@ -417,8 +414,7 @@ struct StudioView: View {
             TimelineView(.animation(minimumInterval: 1.0 / 60, paused: session.settings.mode == .learn || session.transport != .playing)) { _ in
                 RollCanvas(steps: steps, keys: keys, score: session.score, position: session.visualBeat,
                            targetBeat: session.settings.mode == .listen || session.transport == .finished ? nil : session.target?.beat,
-                           matchedPitches: session.matched, showsBarNumbers: showsMessage,
-                           highlightsScale: highlightsScale)
+                           matchedPitches: session.matched, showsBarNumbers: showsMessage)
             }
             .animation(!reduceMotion && session.settings.mode == .learn && session.transport == .playing ? .easeOut(duration: 0.17) : nil, value: session.index)
             .accessibilityElement(children: .ignore)
@@ -458,8 +454,7 @@ struct StudioView: View {
         let targets = Dictionary((session.target?.notes ?? []).map { ($0.pitch, $0.hand) }, uniquingKeysWith: { first, _ in first })
         return PianoKeyboard(low: keys.low, high: keys.high, targets: showHints && session.transport != .finished ? targets : [:],
                              pressed: session.pressed.union(session.playbackPitches),
-                             matchedPitches: showHints ? session.matched : [],
-                             scale: highlightsScale ? currentScale : nil) { pitch, down in
+                             matchedPitches: showHints ? session.matched : []) { pitch, down in
             if down { input.soundOn(pitch) } else { input.soundOff(pitch) }
             session.key(pitch, down: down, fromTouch: true)
         }
