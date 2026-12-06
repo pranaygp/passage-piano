@@ -1,0 +1,19 @@
+.DS_Store
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+*.xcresult
+
+# Keep personal imports and purchased scores out of the public repertoire.
+*.[mM][iI][dD]
+*.[mM][iI][dD][iI]
+*.[pP][dD][fF]
+!/Passage/Repertoire/Minute Waltz - Frederic Chopin.mid
+
+# Local signing and distribution artifacts
+*.p8
+*.p12
+*.mobileprovision
+*.xcarchive/
+*.ipa
