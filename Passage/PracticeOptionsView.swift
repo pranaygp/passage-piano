@@ -43,7 +43,7 @@ struct PracticeOptionsView: View {
                         .accessibilityIdentifier("allowIncorrectNotes")
                     }
                     modeChoice(.inTime, detail: "Play through missed notes and see your score at the end.")
-                    modeChoice(.listen, detail: "Hear the selected hands and bars.")
+                    modeChoice(.listen, detail: "Hear the phrase at your practice tempo.")
                 }
                 Section("Hands") {
                     let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
@@ -54,8 +54,22 @@ struct PracticeOptionsView: View {
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
                     .listRowBackground(Color.clear)
+                    if let other = session.settings.hands.otherHand {
+                        Toggle(other == .left ? "Auto-play left hand" : "Auto-play right hand", isOn: Binding(
+                            get: { session.settings.playsOtherHand },
+                            set: { enabled in change { $0.playsOtherHand = enabled } }
+                        ))
+                        .accessibilityHint("Hear this part at the practice tempo.")
+                        .accessibilityIdentifier("playOtherHand")
+                        Toggle(other == .left ? "Show left hand" : "Show right hand", isOn: Binding(
+                            get: { session.settings.showsOtherHand },
+                            set: { enabled in change { $0.showsOtherHand = enabled } }
+                        ))
+                        .accessibilityHint("Show this part as outlined notes when note hints are on.")
+                        .accessibilityIdentifier("showOtherHand")
+                    }
                 }
-                if session.settings.mode != .learn {
+                if session.settings.mode != .learn || session.hasLearnGuide {
                     Section("Tempo") {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {

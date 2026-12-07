@@ -209,6 +209,62 @@ final class PassageUITests: XCTestCase {
         XCTAssertTrue(left.isSelected && right.isSelected)
     }
 
+    func testSingleHandGuidesCanBeHeardOrShownIndependently() {
+        let app = launch(demo: true)
+        let left = app.buttons["handLeft"]
+        let sound = app.switches["playOtherHand"]
+        let visual = app.switches["showOtherHand"]
+        let roll = element("feedback", in: app)
+        func toggle(_ control: XCUIElement) {
+            reveal(control, in: app)
+            control.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -20, dy: 0)).tap()
+        }
+
+        showSettings(app)
+        reveal(left, in: app)
+        XCTAssertFalse(sound.exists)
+        left.tap()
+        XCTAssertEqual(sound.label, "Auto-play left hand")
+        XCTAssertEqual(visual.label, "Show left hand")
+        XCTAssertEqual(sound.value as? String, "0")
+        XCTAssertEqual(visual.value as? String, "0")
+        closeSettings(app)
+        let solo = roll.screenshot().pngRepresentation
+
+        showSettings(app)
+        toggle(sound)
+        XCTAssertEqual(visual.value as? String, "0")
+        closeSettings(app)
+        XCTAssertEqual(roll.screenshot().pngRepresentation, solo, "Hearing the guide should keep it hidden.")
+
+        showSettings(app)
+        toggle(visual)
+        toggle(sound)
+        closeSettings(app)
+        XCTAssertNotEqual(roll.screenshot().pngRepresentation, solo)
+        XCTAssertTrue(roll.label.hasSuffix("D4"))
+        XCTAssertEqual(app.buttons["key-62"].value as? String, "Right hand")
+        XCTAssertFalse((app.buttons["key-50"].value as? String ?? "").contains("Left hand"))
+        let guideScreenshot = XCTAttachment(screenshot: app.screenshot())
+        guideScreenshot.name = "Right-hand practice with left-hand guide"
+        guideScreenshot.lifetime = .keepAlways
+        add(guideScreenshot)
+
+        app.terminate()
+        app.launch()
+        showSettings(app)
+        reveal(visual, in: app)
+        XCTAssertEqual(sound.value as? String, "0")
+        XCTAssertEqual(visual.value as? String, "1")
+        if !left.isHittable { app.swipeDown() }
+        left.tap()
+        XCTAssertFalse(visual.exists)
+        app.buttons["handRight"].tap()
+        XCTAssertEqual(sound.label, "Auto-play right hand")
+        XCTAssertEqual(visual.label, "Show right hand")
+    }
+
     func testDraggingTheFullscreenTimelineSavesThePhraseOnBack() {
         let app = launch()
         let overview = rangeButton(app)

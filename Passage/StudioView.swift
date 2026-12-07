@@ -95,6 +95,7 @@ struct StudioView: View {
             rangeDestination = nil
             if sheet == .settings { sheet = nil }
             restore()
+            if sheet == nil && scenePhase == .active { session.armLearn() }
         }
         .onChange(of: rangeDestination) { previous, destination in
             guard destination == nil, let previous, isCurrent(previous) else { return }
@@ -177,6 +178,7 @@ struct StudioView: View {
                     settings.allowIncorrectNotes = enabled
                     session.clearKeys()
                     session.configure(settings)
+                    session.armLearn()
                 }))
             }
         } label: {
@@ -195,6 +197,7 @@ struct StudioView: View {
         settings.mode = mode
         session.configure(settings)
         if mode == .listen { session.start() }
+        if mode == .learn { session.armLearn() }
     }
 
     @ToolbarContentBuilder
@@ -384,7 +387,7 @@ struct StudioView: View {
 
     private var currentBar: Int {
         let settings = session.settings
-        if settings.mode == .learn { return session.target?.bar ?? settings.firstBar }
+        if settings.mode == .learn && !session.isPlayingLearnGuide { return session.target?.bar ?? settings.firstBar }
         if session.transport == .ready { return settings.firstBar }
         if session.transport == .finished { return settings.lastBar }
         let beat = max(session.rangeStart, min(session.beat, session.rangeEnd.nextDown))
@@ -409,14 +412,18 @@ struct StudioView: View {
     }
 
     private func pianoRoll(_ keys: KeyLayout, showsMessage: Bool = true) -> some View {
-        let steps = showHints ? session.visibleRollSteps(lookAhead: 9) : []
+        let settings = session.settings
+        let followsClock = session.transport == .playing && (settings.mode != .learn || session.isPlayingLearnGuide)
         return ZStack {
-            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: session.settings.mode == .learn || session.transport != .playing)) { _ in
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !followsClock)) { _ in
+                let steps = showHints ? session.visibleRollSteps(lookAhead: 9) : []
                 RollCanvas(steps: steps, keys: keys, score: session.score, position: session.visualBeat,
                            targetBeat: session.settings.mode == .listen || session.transport == .finished ? nil : session.target?.beat,
-                           matchedPitches: session.matched, showsBarNumbers: showsMessage)
+                           matchedPitches: session.matched, showsBarNumbers: showsMessage,
+                           guideHand: settings.showsOtherHand ? settings.hands.otherHand : nil)
             }
-            .animation(!reduceMotion && session.settings.mode == .learn && session.transport == .playing ? .easeOut(duration: 0.17) : nil, value: session.index)
+            .animation(!reduceMotion && settings.mode == .learn && !session.hasLearnGuide && session.transport == .playing
+                       ? .easeOut(duration: 0.17) : nil, value: session.index)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(feedback)
             .accessibilityAddTraits(.isStaticText)
@@ -430,13 +437,13 @@ struct StudioView: View {
                     .accessibilityLabel("Count in, \(session.countIn)")
             } else if showsMessage && session.transport == .finished && session.settings.mode != .listen {
                 completionBadge
-            } else if showsMessage && !showHints && !session.steps.isEmpty {
+            } else if showsMessage && !showHints && session.canPlayPhrase {
                 Label("Play from memory", systemImage: "eye.slash")
                     .font(.subheadline.weight(.medium)).foregroundStyle(Studio.ivory)
                     .padding(.horizontal, 14).padding(.vertical, 9)
                     .background(Studio.canvasInk.opacity(0.82), in: Capsule())
             }
-            if showsMessage && session.steps.isEmpty {
+            if showsMessage && !session.canPlayPhrase {
                 Text("No notes for this hand in the selected bars.")
                     .foregroundStyle(.primary)
                     .font(.callout).multilineTextAlignment(.center)
@@ -508,14 +515,16 @@ struct StudioView: View {
     }
 
     private var feedback: String {
-        if session.steps.isEmpty { return "Choose different bars or hands" }
+        if !session.canPlayPhrase { return "Choose different bars or hands" }
         if session.transport == .finished {
             if session.settings.mode == .listen { return "End of phrase" }
             return "Restart to play again"
         }
         if session.settings.mode == .listen {
-            return session.transport == .playing ? "Listening  ·  \(pitchList)" : "Listen to this phrase"
+            guard session.transport == .playing else { return "Listen to this phrase" }
+            return showHints && !session.expected.isEmpty ? "Listening  ·  \(pitchList)" : "Listening"
         }
+        if session.isPlayingLearnGuide && session.target == nil { return "Finishing the accompaniment" }
         if session.countIn > 0 { return "Count in  ·  \(session.countIn)" }
         if session.settings.mode == .inTime {
             switch session.transport {
@@ -544,7 +553,7 @@ struct StudioView: View {
             Label(transportTitle, systemImage: session.transport == .playing ? "pause.fill" : "play.fill")
         }
         .accessibilityIdentifier("transport")
-        .disabled(session.steps.isEmpty)
+        .disabled(!session.canPlayPhrase)
         if #available(iOS 26.0, *) {
             button.buttonStyle(.glassProminent)
         } else {
@@ -627,8 +636,8 @@ struct StudioView: View {
             } else if sheet == nil && rangeDestination == nil { session.key(pitch, down: down, fromTouch: false) }
         }
         session.onPlaybackKey = { [weak input, weak session] pitch, down in
-            if down { input?.soundOn(pitch, velocity: session?.playbackVelocity(for: pitch) ?? 82) }
-            else { input?.soundOff(pitch) }
+            if down { input?.playbackOn(pitch, velocity: session?.playbackVelocity(for: pitch) ?? 82) }
+            else { input?.playbackOff(pitch) }
         }
         session.onPlaybackPedal = { [weak input] down in input?.setSustain(down) }
         session.onPulse = { accent in if metronome && session.settings.mode == .inTime { input.click(accented: accent) } }
