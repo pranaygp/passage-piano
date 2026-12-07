@@ -22,8 +22,8 @@ final class RangeAudition: ObservableObject {
     var visualBeat: Double? { isPlaying ? min(player.rangeEnd, max(player.rangeStart, player.visualBeat)) : nil }
 
     convenience init(score: PracticeScore, settings: PracticeSettings, input: PianoInput) {
-        self.init(score: score, settings: settings, noteOn: input.soundOn(_:velocity:),
-                  noteOff: input.soundOff, pedal: input.setSustain)
+        self.init(score: score, settings: settings, noteOn: input.playbackOn(_:velocity:),
+                  noteOff: input.playbackOff, pedal: input.setSustain)
     }
 
     init(score: PracticeScore, settings: PracticeSettings, noteOn: @escaping (Int, Int) -> Void,

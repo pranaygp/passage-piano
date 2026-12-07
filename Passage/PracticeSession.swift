@@ -10,6 +10,10 @@ enum PracticeMode: String, CaseIterable, Codable {
 enum Hands: String, CaseIterable, Codable {
     case both = "Both", left = "Left", right = "Right"
 
+    var otherHand: Hand? {
+        switch self { case .left: .right; case .right: .left; case .both: nil }
+    }
+
     func includes(_ hand: Hand) -> Bool {
         self == .both || (self == .left && hand == .left) || (self == .right && hand == .right)
     }
@@ -26,6 +30,8 @@ struct PracticeSettings: Codable, Equatable {
     /// Optional absolute quarter-beat cuts within the first and last selected measures.
     var startBeat: Double? = nil
     var endBeat: Double? = nil
+    var playsOtherHand = false
+    var showsOtherHand = false
 }
 
 extension PracticeSettings {
@@ -40,6 +46,8 @@ extension PracticeSettings {
         allowIncorrectNotes = try values.decodeIfPresent(Bool.self, forKey: .allowIncorrectNotes) ?? false
         startBeat = try values.decodeIfPresent(Double.self, forKey: .startBeat)
         endBeat = try values.decodeIfPresent(Double.self, forKey: .endBeat)
+        playsOtherHand = try values.decodeIfPresent(Bool.self, forKey: .playsOtherHand) ?? false
+        showsOtherHand = try values.decodeIfPresent(Bool.self, forKey: .showsOtherHand) ?? false
     }
 }
 
@@ -180,9 +188,31 @@ final class PracticeSession: ObservableObject {
     private let checkpointInterval: Duration
     private var checkpointTask: Task<Void, Never>?
     private(set) var tempoMap: ScoreTempoMap
+    private var phraseSteps: [ScoreStep] = []
+    private var otherSteps: [ScoreStep] = []
+    private var rollSteps: [ScoreStep] = []
+    @Published private(set) var isPlayingLearnGuide = false
+    private var learnIntroPending = false
+    private var hasAudibleGuide: Bool { settings.playsOtherHand && !otherSteps.isEmpty }
+    var hasLearnGuide: Bool {
+        settings.mode == .learn && (settings.playsOtherHand || settings.showsOtherHand) && !otherSteps.isEmpty
+    }
+    private var playbackSteps: [ScoreStep] {
+        if settings.mode == .listen { return hasAudibleGuide ? phraseSteps : steps }
+        return otherSteps
+    }
+    var canPlayPhrase: Bool { !steps.isEmpty || (settings.mode == .listen && hasAudibleGuide) }
     private var nextPlaybackStep = 0
-    private var playbackNotes: [Int: (end: Double, velocity: Int)] = [:]
+    private struct SoundingNote {
+        let onset: Double
+        let velocity: Int
+        var selectedEnd: Double
+        var otherEnd: Double
+        var end: Double { max(selectedEnd, otherEnd) }
+    }
+    private var playbackNotes: [Int: SoundingNote] = [:]
     private var nextPlaybackPedal = 0
+    private var pedalSeek: Double?
     private var pedalDown = false
     private(set) var rangeStart = 0.0
     private(set) var rangeEnd = 4.0
@@ -206,7 +236,7 @@ final class PracticeSession: ObservableObject {
     var expected: Set<Int> { Set(target?.notes.map(\.pitch) ?? []) }
     func visibleRollSteps(lookAhead: Double) -> ArraySlice<ScoreStep> {
         var low = 0
-        var high = steps.count
+        var high = rollSteps.count
         // Discard a prefix only once every note it contains has ended.
         while low < high {
             let mid = (low + high) / 2
@@ -214,12 +244,12 @@ final class PracticeSession: ObservableObject {
         }
         let first = low
         let horizon = beat + max(0, lookAhead)
-        high = steps.count
+        high = rollSteps.count
         while low < high {
             let mid = (low + high) / 2
-            if steps[mid].beat <= horizon { low = mid + 1 } else { high = mid }
+            if rollSteps[mid].beat <= horizon { low = mid + 1 } else { high = mid }
         }
-        return steps[first..<low]
+        return rollSteps[first..<low]
     }
 
     func playbackVelocity(for pitch: Int) -> Int { playbackNotes[pitch]?.velocity ?? 82 }
@@ -229,7 +259,8 @@ final class PracticeSession: ObservableObject {
     var effectiveBPM: Double { tempoMap.bpm(atBeat: tempoPosition) * settings.speed }
     var secondsPerBeat: Double { 60 / effectiveBPM }
     var visualBeat: Double {
-        transport == .playing && settings.mode != .learn ? clockBeat() : beat
+        if isPlayingLearnGuide { return min(clockBeat(), target?.beat ?? rangeEnd) }
+        return transport == .playing && settings.mode != .learn ? clockBeat() : beat
     }
     var pulseBPM: Int { Int((effectiveBPM / score.pulseLength(atBeat: tempoPosition)).rounded()) }
     var countIn: Int {
@@ -238,7 +269,7 @@ final class PracticeSession: ObservableObject {
     }
 
     var bookmark: Bookmark {
-        var finished = transport == .finished
+        var finished = transport == .finished || (isPlayingLearnGuide && target == nil)
         var listenBeat: Double?
         if settings.mode == .listen, rangeEnd > rangeStart {
             if transport == .paused { listenBeat = beat }
@@ -272,10 +303,10 @@ final class PracticeSession: ObservableObject {
         writtenEnd = score.writtenEndBeat
         barCount = score.measureCount
         configure(settings, loadingScore: true)
-        if !steps.isEmpty {
+        if canPlayPhrase {
             // An edited folder MIDI may now have a shorter phrase than the saved position.
-            self.index = min(max(0, index), steps.count - 1)
-            beat = steps[self.index].beat
+            self.index = max(0, min(index, steps.count - 1))
+            beat = target?.beat ?? rangeStart
             if settings.mode == .learn, let learnScore {
                 self.learnScore = learnScore
                 if self.index == index { self.learnScore.creditedPitches?.formIntersection(expected) }
@@ -292,6 +323,7 @@ final class PracticeSession: ObservableObject {
                 transport = .paused
             }
         }
+        armLearn(playIntro: false)
     }
 
     /// Start the deadline on the first change so continuous playing still generates checkpoints.
@@ -326,44 +358,83 @@ final class PracticeSession: ObservableObject {
            value.startBeat == settings.startBeat, value.endBeat == settings.endBeat {
             if value.speed != settings.speed { setSpeed(value.speed) }
             if value.repeats != settings.repeats { setRepeat(value.repeats) }
+            if settings.showsOtherHand != value.showsOtherHand || settings.playsOtherHand != value.playsOtherHand {
+                let audioChanged = settings.playsOtherHand != value.playsOtherHand
+                let hadGuide = hasLearnGuide
+                settings = value
+                if !hadGuide && hasLearnGuide && index == 0 && learnScore.attempts == 0 { learnIntroPending = true }
+                updateRoll()
+                if audioChanged {
+                    stopPlayback()
+                    nextPlaybackStep = 0
+                    if transport == .playing, settings.mode == .listen || hasAudibleGuide {
+                        if settings.mode != .learn || isPlayingLearnGuide {
+                            pedalSeek = max(beat, playFrom)
+                            refreshClock()
+                        }
+                    }
+                }
+                if isPlayingLearnGuide && !hasLearnGuide {
+                    if let target { endLearnSpan(); beat = target.beat }
+                    else { finishPass(after: steps.last) }
+                }
+                checkpointNow()
+            }
             return
         }
         settings = value
         rangeStart = range.lowerBound
         rangeEnd = range.upperBound
-        steps = score.steps(in: range).compactMap { step in
+        phraseSteps = score.steps(in: range).map { step in
+            guard value.endBeat != nil else { return step }
             let remaining = range.upperBound - step.beat
-            let notes = step.notes.compactMap { note -> ScoreNote? in
-                guard value.hands.includes(note.hand) else { return nil }
-                if value.endBeat != nil, note.duration > remaining {
-                    return ScoreNote(pitch: note.pitch, hand: note.hand, duration: remaining, velocity: note.velocity)
-                }
-                return note
+            let clipped = step.notes.map { note in
+                ScoreNote(pitch: note.pitch, hand: note.hand, duration: min(note.duration, remaining), velocity: note.velocity)
             }
-            return notes.isEmpty ? nil : ScoreStep(beat: step.beat, notes: notes, bar: step.bar)
+            return ScoreStep(beat: step.beat, notes: clipped, bar: step.bar)
         }
+        func part(including hand: Hand) -> [ScoreStep] {
+            phraseSteps.compactMap { step in
+                let notes = step.notes.filter { $0.hand == hand }
+                return notes.isEmpty ? nil : ScoreStep(beat: step.beat, notes: notes, bar: step.bar)
+            }
+        }
+        if let other = value.hands.otherHand {
+            steps = part(including: other == .left ? .right : .left)
+            otherSteps = part(including: other)
+        } else {
+            steps = phraseSteps
+            otherSteps = []
+        }
+        updateRoll()
+        resetPass(arm: !loadingScore)
+    }
+
+    private func updateRoll() {
+        rollSteps = settings.showsOtherHand && settings.hands != .both ? phraseSteps : steps
         var latestEnd = -Double.infinity
-        latestEndThroughStep = steps.map { step in
+        latestEndThroughStep = rollSteps.map { step in
             for note in step.notes { latestEnd = max(latestEnd, step.beat + note.duration) }
             return latestEnd
         }
-        let pitches = steps.flatMap { $0.notes.map(\.pitch) }
+        let pitches = rollSteps.flatMap { $0.notes.map(\.pitch) }
         pitchBounds = [pitches.min() ?? 48, pitches.max() ?? 72]
-        resetPass()
     }
 
     func restart() {
         let restartClock = settings.mode == .inTime && (transport == .playing || transport == .finished)
         resetPass()
+        armLearn()
         if restartClock { start() }
     }
 
-    private func resetPass() {
-        timer = nil
+    private func resetPass(arm: Bool = true) {
+        endLearnSpan()
+        nextPlaybackStep = 0
         clearAttack()
         stopPlayback()
         index = 0
-        beat = steps.first?.beat ?? 0
+        beat = steps.first?.beat ?? rangeStart
         transport = .ready
         learnScore = LearnScore()
         tempoScore = TempoScore(total: settings.mode == .inTime ? steps.reduce(0) { $0 + $1.notes.count } : 0)
@@ -371,24 +442,34 @@ final class PracticeSession: ObservableObject {
         resetTarget()
         hits = 0
         passes = 0
-        armLearn()
+        learnIntroPending = true
+        if arm { armLearn(playIntro: false) }
         checkpointNow()
     }
 
-    func armLearn() {
-        guard settings.mode == .learn, !steps.isEmpty, transport != .finished, transport != .playing else { return }
-        transport = .playing
+    func armLearn(playIntro: Bool = true) {
+        guard settings.mode == .learn, !steps.isEmpty, transport != .finished else { return }
+        if transport != .playing { transport = .playing }
+        // Loading a song or editing its settings can happen behind a sheet. Only the
+        // active workspace starts the audible lead-in when its MIDI outputs are connected.
+        guard playIntro, learnIntroPending else { return }
+        learnIntroPending = false
+        if hasLearnGuide, index == 0, learnScore.attempts == 0, let target, target.beat > rangeStart {
+            nextPlaybackStep = 0
+            beginLearnSpan(at: rangeStart)
+        }
     }
 
     func start() {
-        guard !steps.isEmpty, transport != .playing else { return }
+        guard canPlayPhrase, transport != .playing else { return }
         if transport == .finished {
             guard settings.mode != .learn else { return }
             resetPass()
         }
+        if settings.mode == .learn { armLearn(); return }
         let resumeListening = settings.mode == .listen && transport == .paused
         transport = .playing
-        if settings.mode != .learn { startClock(resumeListening: resumeListening) }
+        startClock(resumeListening: resumeListening)
     }
 
     /// Start Listen at a beat inside the configured interval. Subsequent loops use the whole interval.
@@ -405,13 +486,15 @@ final class PracticeSession: ObservableObject {
         guard transport == .playing else { return }
         if !attackPitches.isEmpty { finishAttack() }
         guard transport == .playing else { return }
+        if isPlayingLearnGuide && target == nil { finishPass(after: steps.last) }
+        guard transport == .playing else { return }
         if settings.mode == .listen {
             // Snapshot the pause position without sounding a new attack between the last tick and Pause.
             beat = clockBeat()
             if beat >= rangeEnd { finishPass(after: steps.last) }
             guard transport == .playing else { return }
         }
-        timer = nil
+        endLearnSpan()
         transport = .paused
         stopPlayback()
         if settings.mode != .listen { beat = target?.beat ?? beat }
@@ -420,8 +503,8 @@ final class PracticeSession: ObservableObject {
     }
 
     func setSpeed(_ newValue: Double) {
-        if transport == .playing && settings.mode != .learn {
-            beat = clockBeat()
+        if transport == .playing && (settings.mode != .learn || isPlayingLearnGuide) {
+            beat = visualBeat
             anchorBeat = beat
             anchorTime = now()
         }
@@ -508,7 +591,7 @@ final class PracticeSession: ObservableObject {
         let timestamp = now()
         if !attackPitches.isEmpty, timestamp - attackStartedAt >= Self.chordWindow || (down && attackHadRelease) {
             finishAttack()
-            guard transport == .playing else { return }
+            guard transport == .playing, target != nil else { return }
         }
         if !down {
             if attackPitches.contains(pitch) {
@@ -573,7 +656,8 @@ final class PracticeSession: ObservableObject {
 
     private func startClock(resumeListening: Bool, firstAttack: Bool = false) {
         if resumeListening { playFrom = beat }
-        else if let target { playFrom = index == 0 && !firstAttack ? rangeStart : target.beat }
+        else if index == 0 && !firstAttack { playFrom = rangeStart }
+        else if let target { playFrom = target.beat }
         else { return }
         pulseBar = score.bar(atBeat: playFrom)
         let barStart = score.startBeat(ofBar: pulseBar)
@@ -587,14 +671,18 @@ final class PracticeSession: ObservableObject {
         } else {
             anchorBeat = playFrom
             nextPulse = grid < playFrom ? grid + pulse : grid
-            nextPlaybackStep = 0
-            preparePedal(at: playFrom)
         }
+        nextPlaybackStep = 0
+        if settings.mode == .listen || hasAudibleGuide { pedalSeek = playFrom }
         beat = anchorBeat
         anchorTime = now()
         refreshClock()
-        // At 125% speed a short tuplet can begin and end between two 45 Hz ticks.
-        let interval = settings.mode == .listen ? 1.0 / 120 : 1.0 / 45
+        startTimer()
+    }
+
+    private func startTimer() {
+        // Short MIDI ornaments need a finer audio clock than scoring alone.
+        let interval = settings.mode == .listen || hasAudibleGuide ? 1.0 / 120 : 1.0 / 45
         timer = Timer.publish(every: interval, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in self?.refreshClock() }
     }
@@ -613,6 +701,7 @@ final class PracticeSession: ObservableObject {
         playbackNotes.removeAll()
         if !playbackPitches.isEmpty { playbackPitches = [] }
         if pedalDown { onPlaybackPedal?(false); pedalDown = false }
+        pedalSeek = nil
     }
 
     private func preparePedal(at position: Double) {
@@ -624,43 +713,73 @@ final class PracticeSession: ObservableObject {
         }
     }
 
-    private func playNotes() {
+    private func playNotes(before boundary: Double = .infinity) {
+        let source = playbackSteps
+        if let position = pedalSeek {
+            pedalSeek = nil
+            preparePedal(at: position)
+        }
         let expired = playbackNotes.filter { $0.value.end <= beat }.keys.sorted()
         for pitch in expired {
             playbackNotes.removeValue(forKey: pitch)
             onPlaybackKey?(pitch, false)
         }
         if let pedals = score.pedals {
-            while nextPlaybackPedal < pedals.count, pedals[nextPlaybackPedal].beat <= beat {
+            while nextPlaybackPedal < pedals.count, pedals[nextPlaybackPedal].beat <= beat, pedals[nextPlaybackPedal].beat < boundary {
                 pedalDown = pedals[nextPlaybackPedal].down
                 onPlaybackPedal?(pedalDown)
                 nextPlaybackPedal += 1
             }
         }
-        while nextPlaybackStep < steps.count, steps[nextPlaybackStep].beat <= beat {
-            let step = steps[nextPlaybackStep]
+        while nextPlaybackStep < source.count, source[nextPlaybackStep].beat <= beat, source[nextPlaybackStep].beat < boundary {
+            let step = source[nextPlaybackStep]
             nextPlaybackStep += 1
             for note in step.notes {
-                if playbackNotes.removeValue(forKey: note.pitch) != nil {
-                    onPlaybackKey?(note.pitch, false)
-                }
                 let end = min(rangeEnd, step.beat + note.duration)
                 guard end > beat else { continue }
-                playbackNotes[note.pitch] = (end, note.velocity ?? 82)
+                let previous = playbackNotes[note.pitch]
+                let selected = settings.hands.includes(note.hand)
+                var voice = SoundingNote(onset: step.beat, velocity: note.velocity ?? 82,
+                                         selectedEnd: previous?.selectedEnd ?? -.infinity,
+                                         otherEnd: previous?.otherEnd ?? -.infinity)
+                if selected { voice.selectedEnd = end } else { voice.otherEnd = end }
+                // A later attack by the other hand shares this key, but the visual cue
+                // still lasts for the selected hand's written duration.
+                if previous?.onset == step.beat {
+                    playbackNotes[note.pitch] = voice
+                    continue
+                }
+                if previous != nil { onPlaybackKey?(note.pitch, false) }
+                playbackNotes[note.pitch] = voice
                 onPlaybackKey?(note.pitch, true)
             }
         }
-        if nextPlaybackStep > 0, index != nextPlaybackStep - 1 { index = nextPlaybackStep - 1 }
-        let sounding = Set(playbackNotes.keys)
+        let sounding = Set(playbackNotes.compactMap { $0.value.selectedEnd > beat ? $0.key : nil })
         if playbackPitches != sounding { playbackPitches = sounding }
     }
 
     func refreshClock() {
-        guard transport == .playing, settings.mode != .learn else { return }
+        guard transport == .playing else { return }
+        if settings.mode == .learn {
+            guard isPlayingLearnGuide else { return }
+            let boundary = target?.beat ?? rangeEnd
+            beat = min(clockBeat(), boundary)
+            if hasAudibleGuide { playNotes(before: boundary) }
+            if beat >= boundary {
+                endLearnSpan()
+                stopPlayback()
+                if target == nil { finishPass(after: steps.last) }
+            }
+            return
+        }
         beat = clockBeat()
         if settings.mode == .listen {
             if beat >= rangeEnd { finishPass(after: steps.last) }
-            if transport == .playing { playNotes() }
+            if transport == .playing {
+                playNotes()
+                let current = listenIndex(at: beat)
+                if current != index { index = current }
+            }
         } else {
             while transport == .playing, let target {
                 if index == steps.count - 1 {
@@ -668,6 +787,7 @@ final class PracticeSession: ObservableObject {
                 } else if beat <= target.beat + lateWindow { break }
                 advance(after: target)
             }
+            if transport == .playing, hasAudibleGuide, beat >= playFrom { playNotes() }
         }
         guard transport == .playing else { return }
         scheduleCheckpoint()
@@ -687,7 +807,32 @@ final class PracticeSession: ObservableObject {
         }
     }
 
+    private func beginLearnSpan(at start: Double) {
+        playFrom = start
+        anchorBeat = start
+        anchorTime = now()
+        beat = start
+        if !isPlayingLearnGuide {
+            isPlayingLearnGuide = true
+            if hasAudibleGuide { pedalSeek = start }
+            startTimer()
+        }
+        refreshClock()
+    }
+
+    private func endLearnSpan() {
+        timer = nil
+        isPlayingLearnGuide = false
+    }
+
     private func advance(after step: ScoreStep) {
+        if hasLearnGuide {
+            learnIntroPending = false
+            index += 1
+            resetTarget()
+            beginLearnSpan(at: step.beat)
+            return
+        }
         if index + 1 < steps.count {
             index += 1
             resetTarget()
@@ -697,6 +842,7 @@ final class PracticeSession: ObservableObject {
 
     private func finishPass(after step: ScoreStep?) {
         passes += 1
+        if settings.mode == .learn { endLearnSpan() }
         stopPlayback()
         if settings.mode == .inTime { lastTempoScore = tempoScore }
         guard settings.repeats else {
@@ -712,7 +858,11 @@ final class PracticeSession: ObservableObject {
         hits = 0
         if settings.mode == .inTime { tempoScore = TempoScore(total: tempoScore.total) }
         resetTarget()
-        guard settings.mode != .learn else { beat = steps[0].beat; return }
+        guard settings.mode != .learn else {
+            beat = steps[0].beat
+            if hasLearnGuide && rangeStart < beat { beginLearnSpan(at: rangeStart) }
+            return
+        }
         anchorBeat = wrappedBeat(after: beat)
         anchorTime = now()
         beat = anchorBeat
@@ -722,10 +872,8 @@ final class PracticeSession: ObservableObject {
         let pulse = score.pulseLength(atBeat: rangeStart)
         nextPulse = min(score.startBeat(ofBar: pulseBar + 1),
                         barStart + ceil((rangeStart - barStart) / pulse) * pulse)
-        if settings.mode == .listen {
-            preparePedal(at: rangeStart)
-            onPlaybackLoop?()
-        }
+        if settings.mode == .listen || hasAudibleGuide { pedalSeek = rangeStart }
+        if settings.mode == .listen { onPlaybackLoop?() }
     }
 
     private func wrappedBeat(after position: Double) -> Double {

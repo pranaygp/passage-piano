@@ -246,6 +246,8 @@ struct ConnectionView: View {
                     Text("Passage listens automatically when you connect a MIDI piano.")
                 }
 
+                PracticeOutputSection(output: input.midiOutput)
+
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("USB-C iPhone").font(.headline)
@@ -266,7 +268,7 @@ struct ConnectionView: View {
                     }
                 }
             }
-            .navigationTitle("Piano input")
+            .navigationTitle("MIDI connection")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -275,5 +277,34 @@ struct ConnectionView: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+private struct PracticeOutputSection: View {
+    @ObservedObject var output: PracticeMIDIOutput
+
+    var body: some View {
+        Section {
+            Picker("Play through", selection: Binding(get: { output.preferredID }, set: output.select)) {
+                Text("This device").tag(nil as Int32?)
+                ForEach(output.destinations) { destination in
+                    Text(destination.name).tag(Optional(destination.id))
+                }
+                if let id = output.preferredID, !output.destinations.contains(where: { $0.id == id }) {
+                    Text("Disconnected piano").tag(Optional(id))
+                }
+            }
+            .accessibilityIdentifier("playbackMIDIDestination")
+        } header: {
+            Text("Playback output")
+        } footer: {
+            if let problem = output.outputError {
+                Text(problem)
+            } else if let id = output.preferredID, !output.destinations.contains(where: { $0.id == id }) {
+                Text("Playback uses this device until your piano reconnects.")
+            } else {
+                Text("Choose where to hear automatic playback. External pianos receive it on MIDI channel 16.")
+            }
+        }
     }
 }

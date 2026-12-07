@@ -26,15 +26,15 @@ final class PianoAudioTests: XCTestCase {
         let factoryTone = try renderMiddleC(graph, format: format)
         engine.stop()
         try graph.start {}
-        XCTAssertThrowsError(try graph.preparePiano(sample: { throw CocoaError(.fileNoSuchFile) }, sustain: false))
-        try graph.preparePiano(sample: sampleURL, sustain: false)
-        try graph.preparePiano(sample: sampleURL, sustain: false)
+        XCTAssertThrowsError(try graph.preparePiano(voice: .touch, sample: { throw CocoaError(.fileNoSuchFile) }, sustain: false))
+        try graph.preparePiano(voice: .touch, sample: sampleURL, sustain: false)
+        try graph.preparePiano(voice: .touch, sample: sampleURL, sustain: false)
         XCTAssertEqual(loads, 1)
         let first = try renderMiddleC(graph, format: format)
 
         engine.stop()
         try graph.start {}
-        try graph.preparePiano(sample: sampleURL, sustain: false)
+        try graph.preparePiano(voice: .touch, sample: sampleURL, sustain: false)
         let resumed = try renderMiddleC(graph, format: format)
         XCTAssertEqual(loads, 2)
         XCTAssertGreaterThan(first.map(abs).max() ?? 0, 0.01)
@@ -42,9 +42,35 @@ final class PianoAudioTests: XCTestCase {
         XCTAssertLessThan(abs(correlation(factoryTone, resumed)), 0.99)
     }
 
+    func testStoppingAccompanimentLeavesAHeldTouchNoteAudibleAtTheSamePitch() throws {
+        let engine = AVAudioEngine()
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2))
+        let click = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+        let graph = PianoAudioGraph(engine: engine, clickFormat: click)
+        defer { engine.stop() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
+        try XCTUnwrap(NSDataAsset(name: "PracticePiano")).data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try graph.start {}
+        for voice in PianoVoice.allCases { try graph.preparePiano(voice: voice, sample: { url }, sustain: false) }
+        let touch = graph.sampler(for: .touch)
+        let score = graph.sampler(for: .score)
+        XCTAssertFalse(touch === score)
+        touch.startNote(60, withVelocity: 100, onChannel: 0)
+        score.startNote(60, withVelocity: 72, onChannel: 0)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        XCTAssertEqual(try engine.renderOffline(512, to: buffer), .success)
+        score.stopNote(60, onChannel: 0)
+        score.sendController(120, withValue: 0, onChannel: 0)
+        for _ in 0..<8 { XCTAssertEqual(try engine.renderOffline(512, to: buffer), .success) }
+        let samples = UnsafeBufferPointer(start: try XCTUnwrap(buffer.floatChannelData)[0], count: Int(buffer.frameLength))
+        XCTAssertGreaterThan(samples.map(abs).max() ?? 0, 0.01)
+    }
+
     private func renderMiddleC(_ graph: PianoAudioGraph, format: AVAudioFormat) throws -> [Float] {
-        graph.sampler.startNote(60, withVelocity: 90, onChannel: 0)
-        defer { graph.sampler.stopNote(60, onChannel: 0) }
+        graph.sampler(for: .touch).startNote(60, withVelocity: 90, onChannel: 0)
+        defer { graph.sampler(for: .touch).stopNote(60, onChannel: 0) }
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_096))
         var samples = [Float]()
         for _ in 0..<3 {

@@ -14,6 +14,7 @@ final class PianoInput: ObservableObject {
     @Published private(set) var inputError: String?
     @Published private(set) var audioError: String?
     var onNote: ((Int, Bool) -> Void)?
+    let midiOutput = PracticeMIDIOutput()
 
     private var client = MIDIClientRef()
     private var port = MIDIPortRef()
@@ -28,7 +29,7 @@ final class PianoInput: ObservableObject {
     private lazy var clickFormat = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
     private lazy var beatClick = Self.makeClick(frequency: 1_120, volume: 0.27, format: clickFormat)
     private lazy var accentClick = Self.makeClick(frequency: 1_760, volume: 0.38, format: clickFormat)
-    private var sounding: [Int: Int] = [:]
+    private var sounding: [PianoVoice: [Int: Int]] = [:]
     private var sustainDown = false
     private var sampleURL: URL?
     private var audioSessionActive = false
@@ -94,7 +95,9 @@ final class PianoInput: ObservableObject {
 
     private func discardAudio(serviceReset: Bool = false) {
         engineChanges = nil
-        if !serviceReset {
+        if serviceReset {
+            midiOutput.silence()
+        } else {
             silence()
             audio?.engine.stop()
         }
@@ -115,6 +118,7 @@ final class PianoInput: ObservableObject {
             // iOS can suspend an interrupted app without sending an interruption-ended notification.
             interrupted = false
         }
+        midiOutput.start()
         guard port == 0 else { return }
         generation += 1
         let run = generation
@@ -173,6 +177,7 @@ final class PianoInput: ObservableObject {
         sourceNames = []
         suspended = true
         discardAudio()
+        midiOutput.stop()
         #if os(iOS)
         if audioSessionActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -235,6 +240,7 @@ final class PianoInput: ObservableObject {
         for event in events {
             switch event {
             case let .note(channel, pitch, down):
+                if midiOutput.isPlaybackEcho(from: source, channel: channel, pitch: pitch, down: down) { continue }
                 let key = HardwareKey(source: source, channel: channel, pitch: pitch)
                 if down {
                     held.insert(key)
@@ -295,22 +301,34 @@ final class PianoInput: ObservableObject {
     }
 
     func soundOn(_ pitch: Int) {
-        soundOn(pitch, velocity: 92)
+        startLocalNote(pitch, velocity: 92, voice: .touch)
     }
 
-    func soundOn(_ pitch: Int, velocity: Int) {
-        guard (0...127).contains(pitch) else { return }
-        guard velocity > 0 else {
-            soundOff(pitch)
-            return
+    func soundOff(_ pitch: Int) {
+        stopLocalNote(pitch, voice: .touch)
+    }
+
+    func playbackOn(_ pitch: Int, velocity: Int) {
+        guard audioAvailable, (0...127).contains(pitch) else { return }
+        guard velocity > 0 else { playbackOff(pitch); return }
+        if !midiOutput.noteOn(pitch, velocity: velocity) {
+            startLocalNote(pitch, velocity: velocity, voice: .score)
         }
-        guard audioAvailable else { return }
+    }
+
+    func playbackOff(_ pitch: Int) {
+        midiOutput.noteOff(pitch)
+        stopLocalNote(pitch, voice: .score)
+    }
+
+    private func startLocalNote(_ pitch: Int, velocity: Int, voice: PianoVoice) {
+        guard audioAvailable, (0...127).contains(pitch) else { return }
         do {
             let graph = try startAudio()
-            try graph.preparePiano(sample: pianoSampleURL, sustain: sustainDown)
-            let sampler = graph.sampler
-            if sounding[pitch] != nil { sampler.stopNote(UInt8(pitch), onChannel: 0) }
-            sounding[pitch, default: 0] += 1
+            try graph.preparePiano(voice: voice, sample: pianoSampleURL, sustain: voice == .score && sustainDown)
+            let sampler = graph.sampler(for: voice)
+            if sounding[voice]?[pitch] != nil { sampler.stopNote(UInt8(pitch), onChannel: 0) }
+            sounding[voice, default: [:]][pitch, default: 0] += 1
             sampler.startNote(UInt8(pitch), withVelocity: UInt8(min(velocity, 127)), onChannel: 0)
             if audioError != nil { audioError = nil }
         } catch {
@@ -318,28 +336,38 @@ final class PianoInput: ObservableObject {
         }
     }
 
-    func soundOff(_ pitch: Int) {
-        guard let count = sounding[pitch] else { return }
+    private func stopLocalNote(_ pitch: Int, voice: PianoVoice) {
+        guard let count = sounding[voice]?[pitch] else { return }
         if count > 1 {
-            sounding[pitch] = count - 1
+            sounding[voice]?[pitch] = count - 1
         } else {
-            sounding.removeValue(forKey: pitch)
-            audio?.sampler.stopNote(UInt8(pitch), onChannel: 0)
+            sounding[voice]?.removeValue(forKey: pitch)
+            audio?.sampler(for: voice).stopNote(UInt8(pitch), onChannel: 0)
         }
     }
 
     func setSustain(_ down: Bool) {
         guard !down || audioAvailable else { return }
         sustainDown = down
-        if let audio, audio.engine.isRunning { audio.sampler.sendController(64, withValue: down ? 127 : 0, onChannel: 0) }
+        midiOutput.setSustain(down)
+        if let audio, audio.engine.isRunning {
+            audio.sampler(for: .score).sendController(64, withValue: down ? 127 : 0, onChannel: 0)
+        }
     }
 
     func silence() {
-        setSustain(false)
+        sustainDown = false
+        midiOutput.silence()
         if let audio, audio.engine.isRunning {
             audio.metronome.stop()
-            for pitch in sounding.keys { audio.sampler.stopNote(UInt8(pitch), onChannel: 0) }
-            audio.sampler.sendController(120, withValue: 0, onChannel: 0)
+            for voice in PianoVoice.allCases {
+                let sampler = audio.sampler(for: voice)
+                sampler.sendController(64, withValue: 0, onChannel: 0)
+                if let notes = sounding[voice] {
+                    for pitch in notes.keys { sampler.stopNote(UInt8(pitch), onChannel: 0) }
+                }
+                sampler.sendController(120, withValue: 0, onChannel: 0)
+            }
         }
         sounding.removeAll()
     }
@@ -371,36 +399,47 @@ final class PianoInput: ObservableObject {
     }
 }
 
+enum PianoVoice: CaseIterable { case touch, score }
+
 /// A sampler's instrument belongs to one running engine configuration. Starting the engine can
 /// reinitialize its Audio Units, so install the piano *after* startup, before the first note.
 @MainActor
 final class PianoAudioGraph {
     let engine: AVAudioEngine
-    let sampler = AVAudioUnitSampler()
+    private let touchSampler = AVAudioUnitSampler()
+    private let scoreSampler = AVAudioUnitSampler()
     let metronome = AVAudioPlayerNode()
-    private var pianoReady = false
+    private var prepared = Set<PianoVoice>()
+
+    func sampler(for voice: PianoVoice) -> AVAudioUnitSampler {
+        voice == .touch ? touchSampler : scoreSampler
+    }
 
     init(engine: AVAudioEngine = AVAudioEngine(), clickFormat: AVAudioFormat) {
         self.engine = engine
-        engine.attach(sampler)
+        for voice in PianoVoice.allCases {
+            let unit = sampler(for: voice)
+            engine.attach(unit)
+            engine.connect(unit, to: engine.mainMixerNode, format: nil)
+        }
         engine.attach(metronome)
-        engine.connect(sampler, to: engine.mainMixerNode, format: nil)
         engine.connect(metronome, to: engine.mainMixerNode, format: clickFormat)
     }
 
     func start(activateSession: () throws -> Void) throws {
         guard !engine.isRunning else { return }
-        pianoReady = false
+        prepared.removeAll()
         try activateSession()
         engine.prepare()
         try engine.start()
     }
 
-    func preparePiano(sample: () throws -> URL, sustain: Bool) throws {
-        guard !pianoReady else { return }
+    func preparePiano(voice: PianoVoice, sample: () throws -> URL, sustain: Bool) throws {
+        guard !prepared.contains(voice) else { return }
+        let sampler = sampler(for: voice)
         try sampler.loadAudioFiles(at: [try sample()])
         sampler.sendController(64, withValue: sustain ? 127 : 0, onChannel: 0)
-        pianoReady = true
+        prepared.insert(voice)
     }
 }
 

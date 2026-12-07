@@ -10,7 +10,7 @@ Learn piano pieces a few bars at a time on iPhone or iPad. Plug in a USB MIDI pi
 
 **Find the tricky part.** Pinch to zoom in on the timeline and drag either end of the loop. Hear the selection as you change it, then save it by name for tomorrow.
 
-**Practice it your way.** Isolate a hand, slow the phrase down, or listen first. The roll can wait for the right notes, advance with every attempt, or keep time and score how you did.
+**Practice it your way.** Choose one hand to practice. You can hear the other part for rhythm, show it as outlined notes, or use both cues. The roll can wait for the right notes, advance with every attempt, or keep time and score how you did. [See the other-hand guide](docs/images/other-hand.png)
 
 ![The same waltz in the practice timeline, zoomed in with bars 66 through 71 selected.](docs/images/practice-range.png)
 

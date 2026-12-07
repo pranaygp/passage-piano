@@ -20,6 +20,7 @@ struct RollCanvas: View, Animatable {
     var targetBeat: Double? = nil
     var matchedPitches: Set<Int> = []
     var showsBarNumbers = true
+    var guideHand: Hand? = nil
     @Environment(\.colorSchemeContrast) var contrast
     @ScaledMetric(relativeTo: .body) var labelSize: CGFloat = 19
 
@@ -42,38 +43,56 @@ struct RollCanvas: View, Animatable {
             let strikeLine = CGRect(x: 0, y: size.height - 1.5, width: size.width, height: 1.5)
             context.fill(Path(strikeLine), with: .color(.white.opacity(contrast == .increased ? 0.74 : 0.50)))
 
-            for step in steps {
-                let onset = size.height - (step.beat - position) * beatHeight
-                let target = targetBeat.map { abs($0 - step.beat) < 0.000_01 } ?? false
-                for note in step.notes where (keys.low...keys.high).contains(note.pitch) {
-                    let key = keys.rect(for: note.pitch, size: size)
-                    // White and black lanes sit half a white key apart. Narrow both faces of a chromatic chord.
-                    let adjacent = step.notes.contains {
-                        abs($0.pitch - note.pitch) == 1 && (KeyLayout.isBlack($0.pitch) || KeyLayout.isBlack(note.pitch))
-                    }
-                    let width = max(1, min(key.width * 0.86, unit * (adjacent ? 0.47 : 0.84)))
-                    let duration = note.duration * beatHeight
-                    let height = max(2, duration - min(2, duration * 0.09))
-                    let rect = CGRect(x: key.midX - width / 2, y: onset - height, width: width, height: height)
-                    let visible = rect.intersection(bounds)
-                    guard !visible.isNull, visible.height > 0 else { continue }
-                    let awaiting = target && !matchedPitches.contains(note.pitch)
-                    let elapsed = (target && !awaiting) || (!target && step.beat < position - 0.001)
-                    let color = Studio.color(note.hand)
-                    let shape = noteShape(rect, hand: note.hand)
-                    context.fill(shape, with: .color(color.opacity(elapsed ? 0.43 : awaiting ? 1 : 0.84)))
-                    if awaiting {
-                        context.stroke(shape, with: .color(.white.opacity(0.92)), lineWidth: min(1.4, width * 0.12))
-                        if abs(onset - size.height) < 1.5 {
-                            let cap = CGRect(x: rect.minX, y: size.height - 3, width: width, height: 3)
-                            context.fill(Path(cap), with: .color(color))
-                        }
-                    }
-                    if !elapsed { drawPitch(note, in: visible, context: context) }
-                }
+            // Paint the reference part first so a shared pitch always has a clear playable target.
+            if guideHand != nil {
+                drawNotes(in: context, size: size, beatHeight: beatHeight, unit: unit, guideLayer: true)
             }
+            drawNotes(in: context, size: size, beatHeight: beatHeight, unit: unit, guideLayer: false)
         }
         .accessibilityHidden(true)
+    }
+
+    private func drawNotes(in context: GraphicsContext, size: CGSize, beatHeight: CGFloat, unit: CGFloat, guideLayer: Bool) {
+        let bounds = CGRect(origin: .zero, size: size)
+        for step in steps {
+            let onset = size.height - (step.beat - position) * beatHeight
+            let target = targetBeat.map { abs($0 - step.beat) < 0.000_01 } ?? false
+            for note in step.notes where (keys.low...keys.high).contains(note.pitch) {
+                let isGuide = note.hand == guideHand
+                guard isGuide == guideLayer else { continue }
+                let key = keys.rect(for: note.pitch, size: size)
+                // White and black lanes sit half a white key apart. Narrow both faces of a chromatic chord.
+                let adjacent = step.notes.contains {
+                    abs($0.pitch - note.pitch) == 1 && (KeyLayout.isBlack($0.pitch) || KeyLayout.isBlack(note.pitch))
+                }
+                let width = max(1, min(key.width * 0.86, unit * (adjacent ? 0.47 : 0.84)))
+                let duration = note.duration * beatHeight
+                let height = max(2, duration - min(2, duration * 0.09))
+                let rect = CGRect(x: key.midX - width / 2, y: onset - height, width: width, height: height)
+                let visible = rect.intersection(bounds)
+                guard !visible.isNull, visible.height > 0 else { continue }
+                let color = Studio.color(note.hand)
+                let shape = noteShape(rect, hand: note.hand)
+                if guideLayer {
+                    context.fill(shape, with: .color(color.opacity(0.12)))
+                    context.stroke(shape, with: .color(color.opacity(contrast == .increased ? 0.85 : 0.62)),
+                                   lineWidth: min(1.4, width * 0.15))
+                    drawPitch(note, in: visible, context: context, ink: color.opacity(0.85))
+                    continue
+                }
+                let awaiting = target && !matchedPitches.contains(note.pitch)
+                let elapsed = (target && !awaiting) || (!target && step.beat < position - 0.001)
+                context.fill(shape, with: .color(color.opacity(elapsed ? 0.43 : awaiting ? 1 : 0.84)))
+                if awaiting {
+                    context.stroke(shape, with: .color(.white.opacity(0.92)), lineWidth: min(1.4, width * 0.12))
+                    if abs(onset - size.height) < 1.5 {
+                        let cap = CGRect(x: rect.minX, y: size.height - 3, width: width, height: 3)
+                        context.fill(Path(cap), with: .color(color))
+                    }
+                }
+                if !elapsed { drawPitch(note, in: visible, context: context) }
+            }
+        }
     }
 
     private func drawLanes(in context: GraphicsContext, size: CGSize, unit: CGFloat) {
@@ -165,21 +184,21 @@ struct RollCanvas: View, Animatable {
         }
     }
 
-    private func drawPitch(_ note: ScoreNote, in rect: CGRect, context: GraphicsContext) {
+    private func drawPitch(_ note: ScoreNote, in rect: CGRect, context: GraphicsContext, ink: Color = Studio.canvasInk) {
         let text = noteName(note.pitch, octave: false)
         let glyphWidth = CGFloat(text.count) * 0.65
         let markerSpace: CGFloat = rect.width >= 33 && rect.height >= 14 ? 10 : 0
         let fontSize = min(labelSize, rect.height * 0.70, (rect.width - markerSpace - 3) / glyphWidth)
         guard fontSize >= 9 else { return }
         let label = Text(text).font(.system(size: fontSize, weight: .bold, design: .rounded))
-            .foregroundStyle(Studio.canvasInk)
+            .foregroundStyle(ink)
         let center = CGPoint(x: rect.midX + markerSpace / 2, y: rect.midY)
         context.draw(label, at: center)
         if markerSpace > 0 {
             let side = min(6, fontSize * 0.40)
             let marker = CGRect(x: center.x - glyphWidth * fontSize / 2 - side - 3,
                                 y: center.y - side / 2, width: side, height: side)
-            context.fill(handCuePath(note.hand, in: marker), with: .color(Studio.canvasInk.opacity(0.85)))
+            context.fill(handCuePath(note.hand, in: marker), with: .color(ink.opacity(0.85)))
         }
     }
 }
