@@ -20,7 +20,7 @@ struct PassageApp: App {
 }
 
 enum StudioSheet: String, Identifiable {
-    case library, connection, editor, settings
+    case library, connection, editor, settings, results
     var id: String { rawValue }
 }
 
@@ -93,7 +93,7 @@ struct StudioView: View {
             input.silence()
             session.clearKeys()
             rangeDestination = nil
-            if sheet == .settings { sheet = nil }
+            if sheet == .settings || sheet == .results { sheet = nil }
             restore()
             if sheet == nil && scenePhase == .active { session.armLearn() }
         }
@@ -150,6 +150,11 @@ struct StudioView: View {
                 case .settings:
                     PracticeOptionsView(session: session, input: input, showHints: $showHints,
                                         metronome: $metronome)
+                case .results:
+                    if let report = session.lastPaceReport {
+                        PaceResultsView(report: report, score: session.score, range: session.rangeStart..<session.rangeEnd,
+                                        firstBar: session.settings.firstBar, lastBar: session.settings.lastBar)
+                    }
                 }
             }
             .presentationDragIndicator(.visible)
@@ -435,8 +440,11 @@ struct StudioView: View {
                     .foregroundStyle(Studio.ivory)
                     .padding(12).background(Studio.canvasInk.opacity(0.88), in: Circle())
                     .accessibilityLabel("Count in, \(session.countIn)")
-            } else if showsMessage && session.transport == .finished && session.settings.mode != .listen {
-                completionBadge
+            } else if showsMessage && session.transport == .finished && session.settings.mode != .listen,
+                      let report = session.lastPaceReport {
+                PaceResultCard(report: report, range: session.rangeStart..<session.rangeEnd, score: session.score) {
+                    present(.results)
+                }
             } else if showsMessage && !showHints && session.canPlayPhrase {
                 Label("Play from memory", systemImage: "eye.slash")
                     .font(.subheadline.weight(.medium)).foregroundStyle(Studio.ivory)
@@ -452,7 +460,7 @@ struct StudioView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            if showsMessage { accuracyLabel.padding(6).allowsHitTesting(false) }
+            if showsMessage { accuracyLabel.padding(6) }
         }
         .clipped()
     }
@@ -461,57 +469,41 @@ struct StudioView: View {
         let targets = Dictionary((session.target?.notes ?? []).map { ($0.pitch, $0.hand) }, uniquingKeysWith: { first, _ in first })
         return PianoKeyboard(low: keys.low, high: keys.high, targets: showHints && session.transport != .finished ? targets : [:],
                              pressed: session.pressed.union(session.playbackPitches),
-                             matchedPitches: showHints ? session.matched : []) { pitch, down in
+                             matchedPitches: showHints ? session.matched : []) { pitch, down, timestamp in
             if down { input.soundOn(pitch) } else { input.soundOff(pitch) }
-            session.key(pitch, down: down, fromTouch: true)
+            session.key(pitch, down: down, fromTouch: true, performedAt: timestamp)
         }
     }
 
     @ViewBuilder
     private var accuracyLabel: some View {
-        if session.settings.mode == .inTime, session.transport != .finished,
-           let percent = session.lastTempoScore?.percent {
-            Text("Last pass · \(percent)%")
-                .modifier(RollScoreStyle())
-                .accessibilityIdentifier("lastTempoScore")
-        } else if session.settings.mode == .learn, session.transport != .finished,
-                  let percent = session.learnScore.percent {
-            let score = session.learnScore
-            Text("\(score.correct)/\(score.attempts) · \(percent)%")
-                .modifier(RollScoreStyle())
-                .accessibilityLabel("Learn score")
-                .accessibilityValue("\(score.correct) out of \(score.attempts) correct, \(percent) percent")
-                .accessibilityIdentifier("learnScore")
+        if session.transport != .finished && session.settings.mode != .listen {
+            VStack(alignment: .trailing, spacing: 0) {
+                if let report = session.lastPaceReport {
+                    Button { present(.results) } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "chart.xyaxis.line")
+                            Text(report.accuracy.map { "Last pass · \($0)%" } ?? "Last pass")
+                        }
+                        .modifier(RollScoreStyle())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Open tempo and accuracy from the last completed pass.")
+                    .accessibilityIdentifier("lastTempoScore")
+                }
+                if session.settings.mode == .learn, let percent = session.learnScore.percent {
+                    let score = session.learnScore
+                    Text("\(score.correct)/\(score.attempts) · \(percent)%")
+                        .modifier(RollScoreStyle())
+                        .accessibilityLabel("Learn score")
+                        .accessibilityValue("\(score.correct) out of \(score.attempts) correct, \(percent) percent")
+                        .accessibilityIdentifier("learnScore")
+                        .allowsHitTesting(false)
+                }
+            }
         }
-    }
-
-    private var completionBadge: some View {
-        let timed = session.settings.mode == .inTime
-        let percent = timed ? session.tempoScore.percent : session.learnScore.percent
-        let detail: String
-        if timed {
-            let score = session.tempoScore
-            let extra = score.extras > 0 ? " · \(score.extras) extra" : ""
-            detail = "\(score.correct)/\(score.total) notes hit" + extra
-        } else if session.settings.allowIncorrectNotes {
-            let score = session.learnScore
-            let extra = score.extras > 0 ? " · \(score.extras) extra" : ""
-            detail = "\(score.correct)/\(score.targetNotes) notes hit" + extra
-        } else {
-            detail = "\(session.learnScore.correct)/\(session.learnScore.attempts) correct"
-        }
-        return VStack(spacing: 3) {
-            Text("Phrase complete").font(.subheadline.weight(.semibold))
-            Text(percent.map { "\($0)%" } ?? "—")
-                .font(.largeTitle.bold().monospacedDigit())
-            Text(detail).font(.footnote.monospacedDigit())
-        }
-        .foregroundStyle(Studio.ivory)
-        .padding(.horizontal, 20).padding(.vertical, 12)
-        .background(Studio.canvasInk.opacity(0.96), in: RoundedRectangle(cornerRadius: 17))
-        .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(Studio.ivory.opacity(0.22)) }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("phraseResult")
     }
 
     private var feedback: String {
@@ -621,7 +613,7 @@ struct StudioView: View {
         initial.firstBar = score.steps.first?.bar ?? 1
         initial.lastBar = initial.firstBar + 1
         session.load(score, settings: mark?.settings ?? initial, index: mark?.index ?? 0,
-                     learnScore: mark?.learnScore, tempoScore: mark?.tempoScore, listenBeat: mark?.listenBeat)
+                     learnScore: mark?.learnScore, tempoScore: mark?.tempoScore, listenBeat: mark?.listenBeat, paceState: mark?.paceState)
         let id = song.id
         session.didChange = { [weak session, weak library, route = $rangeDestination] in
             guard let session, let library, library.selected == id, route.wrappedValue == nil else { return }
@@ -630,10 +622,10 @@ struct StudioView: View {
     }
 
     private func connectInput() {
-        input.onNote = { pitch, down in
+        input.onNote = { pitch, down, timestamp in
             if sheet == .editor {
                 if down { NotificationCenter.default.post(name: .init("PassagePhraseKey"), object: NSNumber(value: pitch)) }
-            } else if sheet == nil && rangeDestination == nil { session.key(pitch, down: down, fromTouch: false) }
+            } else if sheet == nil && rangeDestination == nil { session.key(pitch, down: down, fromTouch: false, performedAt: timestamp) }
         }
         session.onPlaybackKey = { [weak input, weak session] pitch, down in
             if down { input?.playbackOn(pitch, velocity: session?.playbackVelocity(for: pitch) ?? 82) }

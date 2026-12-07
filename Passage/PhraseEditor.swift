@@ -108,7 +108,7 @@ struct PhraseEditor: View {
                             octaveButton(delta: 1)
                         }
                         PianoKeyboard(low: low, high: high, targets: draft, pressed: touched, keyID: "entry-key",
-                                      onKey: touch)
+                                      onKey: { pitch, down, _ in touch(pitch, down) })
                             .frame(height: 92)
 
                         if !draft.isEmpty {

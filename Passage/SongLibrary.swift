@@ -48,6 +48,7 @@ final class SongLibrary: ObservableObject {
     private var marks: [UUID: Bookmark] = [:]
     @Published private var savedSections: [UUID: [SavedPracticeSection]] = [:]
     private var practiceSaveFailed = false
+    private static let repertoireVersion = 2
 
     private struct Archive: Codable {
         var entries: [LibraryEntry]
@@ -83,7 +84,7 @@ final class SongLibrary: ObservableObject {
                 folderStatus = "Showing \(folderSongs.count) saved \(folderSongs.count == 1 ? "song" : "songs")."
             } catch { folderStatus = "Choose the folder again to reconnect. \(error.localizedDescription)" }
         }
-        var repertoireVersion: Int?
+        var savedVersion: Int?
         do {
             if FileManager.default.fileExists(atPath: file.path) {
                 let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: file))
@@ -95,19 +96,37 @@ final class SongLibrary: ObservableObject {
                 let state = try JSONDecoder().decode(PracticeState.self, from: Data(contentsOf: practiceFile))
                 selected = state.selected
                 marks = state.marks
-                repertoireVersion = state.repertoireVersion
+                savedVersion = state.repertoireVersion
                 savedSections = state.sections ?? [:]
             }
             #if DEBUG
-            if ProcessInfo.processInfo.environment["PASSAGE_UI_TEST_DEMO"] == "1", repertoireVersion == nil {
+            if ProcessInfo.processInfo.environment["PASSAGE_UI_TEST_DEMO"] == "1", savedVersion == nil {
                 selected = Self.demoID
             }
             #endif
-            if !songs.contains(where: { $0.id == selected }) {
-                selected = Self.bundled[0].id
-                savePractice()
-            } else if repertoireVersion == nil { savePractice() }
+            let needsMigration = (savedVersion ?? 0) < Self.repertoireVersion
+            if needsMigration { migrateMinuteWaltzBookmark() }
+            let selectionMissing = !songs.contains { $0.id == selected }
+            if selectionMissing { selected = Self.bundled[0].id }
+            if needsMigration || selectionMissing { savePractice() }
         } catch { self.error = "Your saved library could not be opened. \(error.localizedDescription)" }
+    }
+
+    private func migrateMinuteWaltzBookmark() {
+        guard let mark = marks[Self.minuteWaltzID], mark.settings.hands == .left,
+              mark.index > 0 || mark.learnScore != nil || mark.tempoScore != nil || mark.listenBeat != nil,
+              let score = Self.bundled.first(where: { $0.id == Self.minuteWaltzID })?.score else { return }
+        // Repertoire version 2 restored seven left-hand attacks. Earlier cursors counted
+        // only the old left-hand attacks inside the user's selected range.
+        let added = Set([32, 33, 48, 49, 120, 121, 136].map { score.startBeat(ofBar: $0) + 1 })
+        var settings = mark.settings
+        let range = score.normalizeRange(&settings, barCount: score.measureCount, writtenEnd: score.writtenEndBeat)
+        let steps = score.steps(in: range).filter { $0.notes.contains { $0.hand == .left } }
+        let oldPositions = steps.indices.filter { !added.contains(steps[$0].beat) }
+        guard oldPositions.indices.contains(mark.index) else { return }
+        marks[Self.minuteWaltzID] = Bookmark(settings: mark.settings, index: oldPositions[mark.index],
+                                             learnScore: mark.learnScore, tempoScore: mark.tempoScore,
+                                             listenBeat: mark.listenBeat, paceState: mark.paceState)
     }
 
     var folderName: String? { folder?.name }
@@ -175,7 +194,8 @@ final class SongLibrary: ObservableObject {
 
     @discardableResult
     private func savePractice(sections: [UUID: [SavedPracticeSection]]? = nil) -> Bool {
-        let state = PracticeState(selected: selected, marks: marks, repertoireVersion: 1, sections: sections ?? savedSections)
+        let state = PracticeState(selected: selected, marks: marks, repertoireVersion: Self.repertoireVersion,
+                                  sections: sections ?? savedSections)
         practiceSaveFailed = !write(state, to: practiceFile)
         return !practiceSaveFailed
     }
