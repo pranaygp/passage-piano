@@ -1,8 +1,29 @@
+import AVFAudio
 import CoreMIDI
 import XCTest
 @testable import Passage
 
 final class PianoInputTests: XCTestCase {
+    func testPerformanceTimingUsesIndividualMIDIPacketsInABatch() throws {
+        var list = MIDIEventList()
+        let start = AVAudioTime.hostTime(forSeconds: 421)
+        let next = AVAudioTime.hostTime(forSeconds: 421.375)
+        let events = try withUnsafeMutablePointer(to: &list) { pointer in
+            let capacity = MemoryLayout<MIDIEventList>.size
+            let packet = MIDIEventListInit(pointer, ._1_0)
+            var chord: [UInt32] = [0x20903C64, 0x20904064]
+            let afterChord = try XCTUnwrap(MIDIEventListAdd(pointer, capacity, packet, start, 2, &chord))
+            var note: UInt32 = 0x20904364
+            _ = try XCTUnwrap(MIDIEventListAdd(pointer, capacity, afterChord, next, 1, &note))
+            return readPianoEvents(pointer)
+        }
+        XCTAssertEqual(events, [
+            .note(channel: 0, pitch: 60, down: true, timestamp: AVAudioTime.seconds(forHostTime: start)),
+            .note(channel: 0, pitch: 64, down: true, timestamp: AVAudioTime.seconds(forHostTime: start)),
+            .note(channel: 0, pitch: 67, down: true, timestamp: AVAudioTime.seconds(forHostTime: next))
+        ])
+    }
+
     @MainActor
     func testKeyboardHotPlugAndNoteDelivery() async throws {
         let input = PianoInput()
@@ -22,7 +43,7 @@ final class PianoInputTests: XCTestCase {
 
         var pressed: [Int] = []
         var released: [Int] = []
-        input.onNote = { pitch, down in
+        input.onNote = { pitch, down, _ in
             if down { pressed.append(pitch) } else { released.append(pitch) }
         }
         // A chord, velocity-zero note-off, ordinary note-off, and a held G.

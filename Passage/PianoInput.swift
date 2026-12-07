@@ -13,7 +13,7 @@ final class PianoInput: ObservableObject {
     @Published private(set) var sourceNames: [String] = []
     @Published private(set) var inputError: String?
     @Published private(set) var audioError: String?
-    var onNote: ((Int, Bool) -> Void)?
+    var onNote: ((Int, Bool, TimeInterval) -> Void)?
     let midiOutput = PracticeMIDIOutput()
 
     private var client = MIDIClientRef()
@@ -239,14 +239,14 @@ final class PianoInput: ObservableObject {
     private func receive(_ events: [PianoEvent], from source: MIDIEndpointRef) {
         for event in events {
             switch event {
-            case let .note(channel, pitch, down):
+            case let .note(channel, pitch, down, timestamp):
                 if midiOutput.isPlaybackEcho(from: source, channel: channel, pitch: pitch, down: down) { continue }
                 let key = HardwareKey(source: source, channel: channel, pitch: pitch)
                 if down {
                     held.insert(key)
-                    onNote?(pitch, true)
+                    onNote?(pitch, true, timestamp)
                 } else if held.remove(key) != nil, !held.contains(where: { $0.pitch == pitch }) {
-                    onNote?(pitch, false)
+                    onNote?(pitch, false, timestamp)
                 }
             case let .allOff(channel):
                 releaseKeys { $0.source == source && $0.channel == channel }
@@ -258,7 +258,8 @@ final class PianoInput: ObservableObject {
         let removed = held.filter(shouldRelease)
         held.subtract(removed)
         let pitches = Set(removed.map(\.pitch)).subtracting(held.map(\.pitch))
-        for pitch in pitches.sorted() { onNote?(pitch, false) }
+        let now = ProcessInfo.processInfo.systemUptime
+        for pitch in pitches.sorted() { onNote?(pitch, false, now) }
     }
 
     private func pianoSampleURL() throws -> URL {
@@ -449,22 +450,25 @@ private struct HardwareKey: Hashable {
     let pitch: Int
 }
 
-private enum PianoEvent: Sendable {
-    case note(channel: UInt8, pitch: Int, down: Bool)
+enum PianoEvent: Equatable, Sendable {
+    case note(channel: UInt8, pitch: Int, down: Bool, timestamp: TimeInterval)
     case allOff(channel: UInt8)
 }
 
-nonisolated private func readPianoEvents(_ list: UnsafePointer<MIDIEventList>) -> [PianoEvent] {
+nonisolated func readPianoEvents(_ list: UnsafePointer<MIDIEventList>) -> [PianoEvent] {
     var events: [PianoEvent] = []
     withUnsafeMutablePointer(to: &events) { output in
-        MIDIEventListForEachEvent(list, { context, _, message in
+        MIDIEventListForEachEvent(list, { context, hostTime, message in
             guard message.type == .channelVoice1, let context else { return }
             let event = message.channelVoice1
             let eventList = context.assumingMemoryBound(to: [PianoEvent].self)
             switch event.status {
             case .noteOn, .noteOff:
+                // Packets can reach the main actor in a batch. Measure when the piano played them.
+                let timestamp = hostTime == 0 ? ProcessInfo.processInfo.systemUptime : AVAudioTime.seconds(forHostTime: hostTime)
                 eventList.pointee.append(.note(channel: event.channel, pitch: Int(event.note.number),
-                                            down: event.status == .noteOn && event.note.velocity != 0))
+                                              down: event.status == .noteOn && event.note.velocity != 0,
+                                              timestamp: timestamp))
             case .controlChange where event.controlChange.index == 120 || event.controlChange.index == 123:
                 eventList.pointee.append(.allOff(channel: event.channel))
             default:

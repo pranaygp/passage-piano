@@ -10,7 +10,9 @@ Learn piano pieces a few bars at a time on iPhone or iPad. Plug in a USB MIDI pi
 
 **Find the tricky part.** Pinch to zoom in on the timeline and drag either end of the loop. Hear the selection as you change it, then save it by name for tomorrow.
 
-**Practice it your way.** Choose one hand to practice. You can hear the other part for rhythm, show it as outlined notes, or use both cues. The roll can wait for the right notes, advance with every attempt, or keep time and score how you did. [See the other-hand guide](docs/images/other-hand.png)
+**Practice it your way.** Choose one hand to practice. You can hear the other part for rhythm, show it as outlined notes, or use both cues. In Wait for Notes, the accompaniment follows your tempo. If you skip a note and keep playing, Passage uses the next few notes to find your place again. [See the other-hand guide](docs/images/other-hand.png)
+
+**Catch yourself rushing.** At the end of a passage, see your accuracy, average BPM, and a graph of where you sped up or slowed down. [See a tempo report](docs/images/practice-tempo.png)
 
 ![The same waltz in the practice timeline, zoomed in with bars 66 through 71 selected.](docs/images/practice-range.png)
 

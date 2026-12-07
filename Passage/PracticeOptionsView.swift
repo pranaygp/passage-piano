@@ -33,7 +33,7 @@ struct PracticeOptionsView: View {
                 Section("Practice style") {
                     modeChoice(.learn, detail: session.settings.allowIncorrectNotes
                                ? "Play at your pace. Each note or chord you try moves the roll."
-                               : "Play at your pace. The roll waits for the right notes.")
+                               : "The roll waits for the right notes. If you skip ahead and keep playing, it follows you.")
                     if session.settings.mode == .learn {
                         Toggle("Allow incorrect notes", isOn: Binding(
                             get: { session.settings.allowIncorrectNotes },
@@ -45,7 +45,7 @@ struct PracticeOptionsView: View {
                     modeChoice(.inTime, detail: "Play through missed notes and see your score at the end.")
                     modeChoice(.listen, detail: "Hear the phrase at your practice tempo.")
                 }
-                Section("Hands") {
+                Section {
                     let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
                     layout {
                         handButton(.left)
@@ -59,7 +59,7 @@ struct PracticeOptionsView: View {
                             get: { session.settings.playsOtherHand },
                             set: { enabled in change { $0.playsOtherHand = enabled } }
                         ))
-                        .accessibilityHint("Hear this part at the practice tempo.")
+                        .accessibilityHint(session.settings.mode == .learn ? "The other hand follows your playing tempo." : "Hear this part at the practice tempo.")
                         .accessibilityIdentifier("playOtherHand")
                         Toggle(other == .left ? "Show left hand" : "Show right hand", isOn: Binding(
                             get: { session.settings.showsOtherHand },
@@ -68,8 +68,15 @@ struct PracticeOptionsView: View {
                         .accessibilityHint("Show this part as outlined notes when note hints are on.")
                         .accessibilityIdentifier("showOtherHand")
                     }
+                } header: {
+                    Text("Hands")
+                } footer: {
+                    if session.settings.mode == .learn && session.settings.hands != .both &&
+                        (session.settings.playsOtherHand || session.settings.showsOtherHand) {
+                        Text("The other hand follows your playing tempo.")
+                    }
                 }
-                if session.settings.mode != .learn || session.hasLearnGuide {
+                if session.settings.mode != .learn {
                     Section("Tempo") {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {

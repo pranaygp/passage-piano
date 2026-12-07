@@ -89,7 +89,7 @@ struct PianoKeyboard: View {
     let pressed: Set<Int>
     var matchedPitches: Set<Int> = []
     var keyID = "key"
-    let onKey: (Int, Bool) -> Void
+    let onKey: (Int, Bool, TimeInterval) -> Void
     @ScaledMetric(relativeTo: .caption2) private var labelSize: CGFloat = 12
 
     var body: some View {
@@ -123,7 +123,11 @@ struct PianoKeyboard: View {
                     ForEach(low...high, id: \.self) { pitch in
                         let rect = keys.rect(for: pitch, size: geo.size)
                         let height = KeyLayout.isBlack(pitch) ? rect.height : rect.height * 0.39
-                        Button(noteName(pitch)) { onKey(pitch, true); onKey(pitch, false) }
+                        Button(noteName(pitch)) {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            onKey(pitch, true, now)
+                            onKey(pitch, false, now)
+                        }
                             .frame(width: rect.width, height: height)
                             .position(x: rect.midX, y: rect.maxY - height / 2)
                             .accessibilityLabel(noteName(pitch).replacingOccurrences(of: "♯", with: " sharp ")
@@ -265,7 +269,7 @@ struct PianoKeyboard: View {
 
 private struct KeySurface: UIViewRepresentable {
     let keys: KeyLayout
-    let onKey: (Int, Bool) -> Void
+    let onKey: (Int, Bool, TimeInterval) -> Void
 
     func makeUIView(context: Context) -> KeyTouchView {
         let view = KeyTouchView()
@@ -285,26 +289,28 @@ private struct KeySurface: UIViewRepresentable {
 
 private final class KeyTouchView: UIView {
     var keys = KeyLayout(low: 48, high: 72)
-    var onKey: ((Int, Bool) -> Void)?
+    var onKey: ((Int, Bool, TimeInterval) -> Void)?
     private var active: [UITouch: Int] = [:]
 
-    private func update(_ touches: Set<UITouch>, ended: Bool = false) {
+    private func update(_ touches: Set<UITouch>, event: UIEvent?, ended: Bool = false) {
         let before = Set(active.values)
         for touch in touches {
             active[touch] = ended ? nil : keys.pitch(at: touch.location(in: self), size: bounds.size)
         }
         let after = Set(active.values)
-        for pitch in before.subtracting(after).sorted() { onKey?(pitch, false) }
-        for pitch in after.subtracting(before).sorted() { onKey?(pitch, true) }
+        let timestamp = event?.timestamp ?? ProcessInfo.processInfo.systemUptime
+        for pitch in before.subtracting(after).sorted() { onKey?(pitch, false, timestamp) }
+        for pitch in after.subtracting(before).sorted() { onKey?(pitch, true, timestamp) }
     }
 
     func releaseAll() {
         let pitches = Set(active.values)
         active.removeAll()
-        for pitch in pitches { onKey?(pitch, false) }
+        let now = ProcessInfo.processInfo.systemUptime
+        for pitch in pitches { onKey?(pitch, false, now) }
     }
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { update(touches) }
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { update(touches) }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { update(touches, ended: true) }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { update(touches, ended: true) }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { update(touches, event: event) }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { update(touches, event: event) }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { update(touches, event: event, ended: true) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { update(touches, event: event, ended: true) }
 }

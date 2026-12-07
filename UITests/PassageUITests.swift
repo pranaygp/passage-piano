@@ -4,6 +4,7 @@ import XCTest
 final class PassageUITests: XCTestCase {
     func launch(demo: Bool = false, arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = arguments
         app.launchEnvironment["PASSAGE_UI_TEST_LIBRARY"] = UUID().uuidString
@@ -235,6 +236,7 @@ final class PassageUITests: XCTestCase {
         showSettings(app)
         toggle(sound)
         XCTAssertEqual(visual.value as? String, "0")
+        XCTAssertFalse(app.sliders["Playback speed"].exists)
         closeSettings(app)
         XCTAssertEqual(roll.screenshot().pngRepresentation, solo, "Hearing the guide should keep it hidden.")
 
@@ -407,6 +409,67 @@ final class PassageUITests: XCTestCase {
         XCTAssertNotEqual(overview.label, original)
     }
 
+    func testCompletedPassShowsMeasuredTempoFromVaryingAttacks() async throws {
+        let app = launch(demo: true)
+        showSettings(app)
+        let left = app.buttons["handLeft"]
+        reveal(left, in: app)
+        left.tap()
+        closeSettings(app)
+        // Play the two-bar right-hand phrase. Deliberately linger on the first two melodic notes.
+        let notes = [[62], [65], [69], [67], [62, 65], [64], [62]]
+        let delays = [0, 1_150, 720, 270, 120, 450, 160]
+        for (pitches, delay) in zip(notes, delays) {
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            for pitch in pitches { app.buttons["key-\(pitch)"].tap() }
+        }
+
+        let result = element("phraseResult", in: app)
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertTrue(result.label.contains("100% accuracy"))
+        XCTAssertTrue((result.value as? String)?.contains("beats per minute") == true)
+        let completion = XCTAttachment(screenshot: app.screenshot())
+        completion.name = "Piano roll at passage completion"
+        completion.lifetime = .keepAlways
+        add(completion)
+        result.tap()
+        XCTAssertTrue(app.staticTexts["paceComparison"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["paceComparison"].label.contains("×"))
+        XCTAssertTrue(app.staticTexts["Steadiness"].exists)
+        XCTAssertTrue(element("writtenTempo", in: app).exists)
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Performed tempo across a two-bar passage"
+        image.lifetime = .keepAlways
+        add(image)
+        let device = XCUIDevice.shared
+        let originalOrientation = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = originalOrientation.isValidInterfaceOrientation ? originalOrientation : .portrait }
+        let close = app.buttons["closePaceResults"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in close.isHittable }, object: close)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        close.tap()
+        app.buttons["fullscreenRestart"].tap()
+        XCTAssertFalse(result.exists)
+    }
+
+    func testRepeatingWaitKeepsThePreviousPassResultsWhilePlayingAgain() {
+        let app = launch(demo: true)
+        showSettings(app)
+        let right = app.buttons["handRight"]
+        reveal(right, in: app)
+        right.tap()
+        closeSettings(app)
+        app.buttons["fullscreenRepeat"].tap()
+        for pitch in [50, 57, 46, 53, 50] { app.buttons["key-\(pitch)"].tap() }
+
+        let lastPass = app.buttons["lastTempoScore"]
+        XCTAssertTrue(lastPass.waitForExistence(timeout: 4))
+        lastPass.tap()
+        XCTAssertTrue(app.staticTexts["4/4 correct"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["paceComparison"].exists)
+    }
+
     func testKeepTempoContinuesThroughMissesAndShowsEndScore() {
         let app = launch()
         showSettings(app)
@@ -419,6 +482,10 @@ final class PassageUITests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 20))
         XCTAssertTrue(result.label.contains("0%"))
         XCTAssertTrue(result.label.contains("notes hit"))
+        result.tap()
+        XCTAssertTrue(app.staticTexts["paceInsufficient"].waitForExistence(timeout: 3))
+        XCTAssertFalse(element("writtenTempo", in: app).exists)
+        app.buttons["closePaceResults"].tap()
         app.buttons["fullscreenRestart"].tap()
         XCTAssertFalse(result.exists)
         XCTAssertEqual(transport.label, "Pause")
