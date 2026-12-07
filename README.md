@@ -18,4 +18,4 @@ Learn piano pieces a few bars at a time on iPhone or iPad. Plug in a USB MIDI pi
 
 **Try it.** Open `Passage.xcodeproj` in Xcode 27.1 or later, choose an iPhone or iPad simulator, and press **⌘R**. In the app, use **Library → Import MIDI** or connect a folder in iCloud Drive to add songs.
 
-[Music credits and sources](MUSIC.md)
+You can use, modify, and share Passage for free for **noncommercial purposes**. Commercial use requires separate written permission from Pranay Prakash. [Passage Noncommercial License](LICENSE) · [Music credits and public-domain sources](MUSIC.md)
